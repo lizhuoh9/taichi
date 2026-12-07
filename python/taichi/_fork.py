@@ -6,12 +6,14 @@ A program that needs this fork reads the marker before ``ti.init``: stock Taichi
 NAME: "lizhuoh9/taichi", the repository of the fork.
 VERSION: the version of the fork, also the version of its wheel: Taichi's release, then a local label that counts the
     fork's rounds of changes (FORK.md).  A local label satisfies ``taichi==1.7.4`` (PEP 440), and no public index carries
-    one, so it never collides with an official release.  The C++ core is the release's, so ``ti.__version__`` stays
+    one, so it never collides with an official release.  ``ti.__version__``, the version of the C++ core, stays
     (1, 7, 4).
 BASE: the upstream tag the fork's branch starts from.
 LAUNCH_FASTPATH: whether the launch fast paths of taichi.lang.kernel_impl are on in this process.  The environment
     variable TI_LAUNCH_FASTPATH is read once, at import: unset or "1" turns them on, "0" turns them off (for A/B timing
-    within one installation), and any other value raises ValueError, so a typo never runs the other way silently.
+    within one installation), and any other value raises ValueError, so a typo never runs the other way silently.  The
+    CUDA kernel launcher of the C++ core reads the variable itself, with the same values, at each program's first launch:
+    set it before Python starts, because a change after the import reaches the launcher only.
 """
 
 import os

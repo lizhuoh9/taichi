@@ -7,8 +7,9 @@ Taichi project. Taichi is licensed under the Apache License 2.0 (`LICENSE`, unch
 
 - Branch `main`, built on the upstream tag `v1.7.4` (commit `b4b956fdaa67fd3e198527fd607053ecb9bf4aa2`, the commit the official
   1.7.4 wheel reports). The branch `master` stays upstream's.
-- The fork changes Python files only. The C++ core is the release's: the fork's wheel carries the official wheel's binaries byte
-  for byte, so `ti.__version__` stays `(1, 7, 4)`. The fork's own version is `taichi._fork.VERSION`.
+- The fork changes Python files and, from `1.7.4+5` on, the CUDA kernel launcher of the C++ core (change 10). The compiler, the
+  runtime modules and the other backends are the release's, so the compiled kernels are the release's too, and `ti.__version__`
+  stays `(1, 7, 4)`. The fork's own version is `taichi._fork.VERSION`.
 
 ## Versions
 
@@ -51,6 +52,8 @@ section 4b).
      for bit.
 2. The switch `TI_LAUNCH_FASTPATH`, read once when `taichi` is imported: unset or `1` turns the fast paths on, `0`
    turns them off (A/B timing within one installation), and any other value stops the import with a `ValueError`.
+   The CUDA launcher (change 10) reads the variable itself, with the same values, at each program's first launch. Set it
+   before Python starts: a change after the import reaches the launcher only.
 3. The marker `taichi._fork` (`python/taichi/_fork.py`, imported by `python/taichi/__init__.py`): `NAME`
    (`"lizhuoh9/taichi"`), `VERSION` (`"1.7.4+4"`), `BASE` (`"v1.7.4"`) and `LAUNCH_FASTPATH`. A program that
    needs the fork reads it; stock Taichi has no `taichi._fork`. The underscore keeps Taichi's public namespace as
@@ -213,6 +216,27 @@ section 4b).
    its own); Taichi never changes an entry of the mapping. It returns and raises what 1.7.4 does; the tests in
    `tests/python/test_launch_fastpath_key.py` count the key extractions and compare every result, key and kernel
    instance with the fast paths on and off, also for `None` after a dead weakly keyed argument.
+10. The CUDA kernel launcher keeps argument buffers (`taichi/runtime/cuda/kernel_launcher.h` and `.cpp`), under the switch
+    of change 2. At every launch, Taichi 1.7.4 allocates an argument buffer and a result buffer on the device, copies the
+    arguments there, launches the kernel's tasks and frees the buffers. A kernel whose parameters are all passed by value
+    (scalars, vectors, matrices, structs) and that returns nothing now keeps its argument buffer until its program ends.
+    Its arguments are copied only when their bytes differ from those that the buffer holds, and it gets no result buffer.
+    - The compiled kernels are the same, and each launch reads the same argument bytes as in 1.7.4, so the results are the
+      same. The copies go through the stream of the launches, in order, so a launch that still waits in the stream reads
+      its own arguments when the next ones are copied. 1.7.4 relies on that order as well: the driver's allocator hands the
+      buffer that one launch frees to the next launch, whether or not the first one has run.
+    - Every other launch takes 1.7.4's code: a kernel with an array or an argument pack, a kernel with a return value, a
+      launch on a stream that the application set (`CUDAContext::set_stream`), and arguments of another size than the
+      kernel was compiled for.
+    - The kept buffers come from the memory pool that 1.7.4 takes its buffers from, one per kernel, each of the size of the
+      kernel's arguments. They are freed when the program ends.
+    - A program that writes outside its fields can hit a kept buffer, as it can hit any other memory. The damage then lasts
+      until the kernel's arguments change; in 1.7.4 it lasted until the buffer's next use.
+    - `tests/cpp/llvm/cuda_kernel_launcher_test.cpp` counts the driver's copies, allocations and frees on every path and
+      checks the values that reach the kernels, also from two threads, after a failed copy and over several programs.
+      `tests/python/test_launch_fastpath_cuda.py` checks launches that wait behind a long kernel, every primitive type, and
+      equal values with other bits (`0.0` and `-0.0`), and compares every parameter kind, return values, gradients,
+      assertions and the kernel profiler with the launcher of `TI_LAUNCH_FASTPATH=0`.
 
 ## Wheels
 

@@ -1,4 +1,13 @@
+// Changed in the fork lizhuoh9/taichi on 2026-12-07 (see FORK.md): a kernel
+// that takes only values and returns nothing keeps its argument buffer on the
+// device between launches.
 #include "taichi/runtime/cuda/kernel_launcher.h"
+
+#include <algorithm>
+#include <cstdlib>
+#include <cstring>
+#include <string>
+
 #include "taichi/rhi/cuda/cuda_context.h"
 
 namespace taichi::lang {
@@ -12,9 +21,113 @@ bool KernelLauncher::on_cuda_device(void *ptr) {
   return ret_code == CUDA_SUCCESS && attr_val == CU_MEMORYTYPE_DEVICE;
 }
 
+// The switch of the Python launch fast paths (python/taichi/_fork.py), with the
+// same values: unset or 1 is on, 0 is off.
+bool KernelLauncher::read_launch_fastpath() {
+  const char *variable = std::getenv("TI_LAUNCH_FASTPATH");
+  const std::string value = variable == nullptr ? "1" : variable;
+  TI_ERROR_IF(value != "0" && value != "1",
+              "TI_LAUNCH_FASTPATH must be 1 (on, as when it is unset) or 0 "
+              "(off); got '{}'",
+              value);
+  return value == "1";
+}
+
+KernelLauncher::~KernelLauncher() {
+  // A destructor must not throw, and at process exit the driver may already be
+  // shut down, so the errors of these calls are ignored.
+  auto &driver = CUDADriver::get_instance();
+  auto &cuda_context = CUDAContext::get_instance();
+  bool freed = false;
+  for (const auto &launcher_ctx : contexts_) {
+    if (launcher_ctx.kept_arg_buffer == nullptr) {
+      continue;
+    }
+    driver.context_set_current.call(cuda_context.get_context());
+    if (cuda_context.supports_mem_pool()) {
+      driver.mem_free_async_impl.call(launcher_ctx.kept_arg_buffer, nullptr);
+    } else {
+      driver.mem_free.call(launcher_ctx.kept_arg_buffer);
+    }
+    freed = true;
+  }
+  if (freed) {
+    // The driver's memory pool gives memory back when the stream is waited for,
+    // and the program's own last wait came before these frees.
+    driver.stream_synchronize.call(nullptr);
+  }
+}
+
+// The argument buffer of a kernel that takes only values is complete when the
+// launch starts, and a kernel that returns nothing needs no result buffer. A
+// launch on a stream that the application set takes the general path: copies go
+// to the null stream, which need not be in order with that stream.
+bool KernelLauncher::can_keep_arg_buffer(
+    const Context &launcher_ctx,
+    const LaunchContextBuilder &ctx) const {
+  return keep_arg_buffers_ && launcher_ctx.only_value_parameters &&
+         ctx.arg_buffer_size == launcher_ctx.args_size &&
+         ctx.result_buffer_size == 0 &&
+         CUDAContext::get_instance().get_stream() == nullptr;
+}
+
+// Returns the kernel's kept buffer with the arguments of this launch in it: the
+// bytes that the general path copies at every launch are copied only when the
+// buffer holds others.
+//
+// Earlier launches of the kernel may not have run yet. They still read their
+// own arguments: the copy is in the same stream as the launches (the null
+// stream), so it runs after the earlier ones and before this one. A compiled
+// kernel never writes its arguments, so the buffer holds what the last copy put
+// there. The driver has read the source, which is pageable memory, when the
+// call returns.
+char *KernelLauncher::update_kept_arg_buffer(Context &launcher_ctx,
+                                             LaunchContextBuilder &ctx) {
+  char *args = ctx.get_context().arg_buffer;
+  const auto size = launcher_ctx.args_size;
+  auto &kept_args = launcher_ctx.kept_args;
+  if (kept_args.size() == size &&
+      std::memcmp(kept_args.data(), args, size) == 0) {
+    return launcher_ctx.kept_arg_buffer;
+  }
+  auto &driver = CUDADriver::get_instance();
+  if (launcher_ctx.kept_arg_buffer == nullptr) {
+    void *buffer{nullptr};
+    driver.malloc_async(&buffer, size, nullptr);
+    launcher_ctx.kept_arg_buffer = (char *)buffer;
+  }
+  kept_args.clear();  // What the buffer holds is unknown if the copy fails.
+  driver.memcpy_host_to_device_async(launcher_ctx.kept_arg_buffer, args, size,
+                                     nullptr);
+  kept_args.assign(args, args + size);
+  return launcher_ctx.kept_arg_buffer;
+}
+
+void KernelLauncher::launch_with_kept_arg_buffer(Context &launcher_ctx,
+                                                 LaunchContextBuilder &ctx) {
+  CUDAContext::get_instance().make_current();
+  auto context = ctx.get_context();
+  context.runtime = get_runtime_executor()->get_llvm_runtime();
+
+  std::lock_guard<std::mutex> _(kept_arg_buffers_lock_);
+  if (ctx.arg_buffer_size > 0) {
+    context.arg_buffer = update_kept_arg_buffer(launcher_ctx, ctx);
+  }
+  for (const auto &task : launcher_ctx.offloaded_tasks) {
+    TI_TRACE("Launching kernel {}<<<{}, {}>>>", task.name, task.grid_dim,
+             task.block_dim);
+    launcher_ctx.jit_module->launch(task.name, task.grid_dim, task.block_dim, 0,
+                                    {&context}, {});
+  }
+}
+
 void KernelLauncher::launch_llvm_kernel(Handle handle,
                                         LaunchContextBuilder &ctx) {
   TI_ASSERT(handle.get_launch_id() < contexts_.size());
+  if (can_keep_arg_buffer(contexts_[handle.get_launch_id()], ctx)) {
+    launch_with_kept_arg_buffer(contexts_[handle.get_launch_id()], ctx);
+    return;
+  }
   auto launcher_ctx = contexts_[handle.get_launch_id()];
   auto *executor = get_runtime_executor();
   auto *cuda_module = launcher_ctx.jit_module;
@@ -206,6 +319,12 @@ KernelLauncher::Handle KernelLauncher::register_llvm_kernel(
     ctx.jit_module = jit_module;
     ctx.parameters = std::move(parameters);
     ctx.offloaded_tasks = std::move(data.tasks);
+    ctx.only_value_parameters = std::none_of(
+        ctx.parameters.begin(), ctx.parameters.end(),
+        [](const auto &parameter) {
+          return parameter.second.is_array || parameter.second.is_argpack;
+        });
+    ctx.args_size = compiled.get_internal_data().args_size;
 
     compiled.set_handle(handle);
   }
