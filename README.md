@@ -3,20 +3,21 @@
 >
 > - **What is different:** less Python work per kernel call, faster reads of a data-oriented object's attributes, and one bug fix
 >   (an ndarray freed on the wrong program). From 1.7.4+5 on, the CUDA launcher also keeps the argument buffer of a kernel that
->   takes only values; 1.7.4 allocates, fills and frees one at every launch. Results stay bit for bit on one CPU thread.
->   [FORK.md](FORK.md) has every change, every difference from Taichi 1.7.4 and what was measured, on which machine.
+>   takes only values and returns nothing; 1.7.4 allocates, fills and frees one at every call. Results stay bit for bit on one
+>   CPU thread and, in the two cases that were checked on CUDA, with the order of the atomics fixed. [FORK.md](FORK.md) has every
+>   change, every difference from Taichi 1.7.4 and what was measured, on which machine.
 > - **Install:** take the wheel from this repository's [releases](https://github.com/lizhuoh9/taichi/releases), then
->   `pip install taichi-1.7.4+4-cp310-cp310-manylinux_2_27_x86_64.whl`, or install it straight from the release, and pip
+>   `pip install taichi-1.7.4+5-cp310-cp310-manylinux_2_27_x86_64.whl`, or install it straight from the release, and pip
 >   checks the download against the URL's `#sha256=`:
 >   ```bash
->   pip install "https://github.com/lizhuoh9/taichi/releases/download/v1.7.4%2B4/taichi-1.7.4%2B4-cp310-cp310-manylinux_2_27_x86_64.whl#sha256=5ad448db01af8d124ef67cf43ab049708dab8e89584b7dec3898638e5909f9c5"
+>   pip install "https://github.com/lizhuoh9/taichi/releases/download/v1.7.4%2B5/taichi-1.7.4%2B5-cp310-cp310-manylinux_2_27_x86_64.whl#sha256=54102483ec105318a164b924e36142f8eca49517c353894cc7c0af96661ff949"
 >   ```
 >   A later `pip install taichi` keeps it.
-> - **Tested on:** Linux x86-64, CPython 3.10: the CPU backend, and CUDA on an NVIDIA GeForce RTX 3090 (compute capability 8.6)
->   and an NVIDIA GeForce GTX 1660 (compute capability 7.5, under WSL2).
-> - **Binaries:** the C++ binaries of 1.7.4+4, the latest release, are the official 1.7.4 wheel's, byte for byte. 1.7.4+5, not
->   released yet, takes its two C++ libraries from a build of its commit, in an environment that gives the official binaries for
->   the unmodified tag. `misc/fork_repack_wheel.py` makes the wheel from the official one.
+> - **Tested on:** Linux x86-64, CPython 3.10: the CPU backend, and CUDA on an NVIDIA GeForce GTX 1660 (compute capability 7.5,
+>   under WSL2). 1.7.4+4 was also tested on an NVIDIA GeForce RTX 3090 (compute capability 8.6).
+> - **Binaries:** 1.7.4+5 takes its two C++ libraries from a build of its commit, in an environment that gives the official
+>   binaries for the unmodified tag. Its other binaries, and all those of 1.7.4+4, are the official 1.7.4 wheel's, byte for byte.
+>   `misc/fork_repack_wheel.py` makes the wheel from the official one.
 > - **Switch:** `TI_LAUNCH_FASTPATH=0` in the environment turns the fast paths off, for comparisons.
 > - **License:** Apache-2.0, as Taichi; each changed code file has a header comment saying what changed and when.
 
