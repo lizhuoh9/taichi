@@ -1,6 +1,6 @@
 // Changed in the fork lizhuoh9/taichi on 2026-12-07 (see FORK.md): a kernel
 // that takes only values and returns nothing keeps its argument buffer on the
-// device between launches.
+// device and the functions of its tasks between launches.
 #pragma once
 
 #include <deque>
@@ -28,6 +28,9 @@ class KernelLauncher : public LLVM::KernelLauncher {
     // arguments that the last copy put there (empty: none).
     char *kept_arg_buffer{nullptr};
     std::vector<char> kept_args;
+    // The functions of `offloaded_tasks` in the kernel's module (empty: not
+    // looked up yet).
+    std::vector<void *> task_functions;
   };
 
  public:
@@ -47,6 +50,7 @@ class KernelLauncher : public LLVM::KernelLauncher {
                            const LaunchContextBuilder &ctx) const;
   char *update_kept_arg_buffer(Context &launcher_ctx,
                                LaunchContextBuilder &ctx);
+  void look_up_task_functions(Context &launcher_ctx);
   void launch_with_kept_arg_buffer(Context &launcher_ctx,
                                    LaunchContextBuilder &ctx);
 

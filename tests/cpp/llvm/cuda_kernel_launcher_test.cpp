@@ -1,6 +1,6 @@
 // Added in the fork lizhuoh9/taichi on 2026-12-07 (see FORK.md): the driver
-// calls that the CUDA kernel launcher makes for a kernel's arguments and return
-// value, and the values that reach the kernel.
+// calls that the CUDA kernel launcher makes for a kernel's arguments, return
+// value and functions, and the values that reach the kernel.
 #include "gtest/gtest.h"
 
 #include "taichi/common/platform_macros.h"
@@ -28,8 +28,10 @@ using CopyFunction = uint32_t(void *, void *, std::size_t, void *);
 using AllocateFunction = uint32_t(void **, std::size_t, void *);
 using FreeFunction = uint32_t(void *, void *);
 using WaitFunction = uint32_t(void *);
+using LookUpFunction = uint32_t(void **, void *, const char *);
 
 constexpr uint32_t kOutOfMemory = 2;  // CUDA_ERROR_OUT_OF_MEMORY
+constexpr uint32_t kNotFound = 500;   // CUDA_ERROR_NOT_FOUND
 
 // The calls since the last reset, counted on their way to the driver. Only
 // allocations and frees that succeed count.
@@ -39,15 +41,18 @@ struct DriverCalls {
   int allocations{0};
   int frees{0};
   int waits_since_the_last_free{0};
+  int look_ups{0};
 };
 
 DriverCalls calls;
 bool fail_next_copy_to_device{false};
+int fail_look_up{0};  // counted from 1 since the last reset; 0: none fails
 CopyFunction *copy_to_device{nullptr};
 CopyFunction *copy_to_host{nullptr};
 AllocateFunction *allocate{nullptr};
 FreeFunction *free_memory{nullptr};
 WaitFunction *wait_for_stream{nullptr};
+LookUpFunction *look_up{nullptr};
 
 uint32_t count_copy_to_device(void *dst, void *src, std::size_t size, void *s) {
   calls.copies_to_device++;
@@ -81,6 +86,15 @@ uint32_t count_wait(void *stream) {
   return wait_for_stream(stream);
 }
 
+uint32_t count_look_up(void **function, void *module, const char *name) {
+  calls.look_ups++;
+  if (calls.look_ups == fail_look_up) {
+    fail_look_up = 0;
+    return kNotFound;
+  }
+  return look_up(function, module, name);
+}
+
 class CudaKernelLauncherTest : public ::testing::Test {
  protected:
   static constexpr int kSize = 256;
@@ -99,12 +113,14 @@ class CudaKernelLauncherTest : public ::testing::Test {
     allocate = (AllocateFunction *)dlsym(library, "cuMemAllocAsync");
     free_memory = (FreeFunction *)dlsym(library, "cuMemFreeAsync");
     wait_for_stream = (WaitFunction *)dlsym(library, "cuStreamSynchronize");
+    look_up = (LookUpFunction *)dlsym(library, "cuModuleGetFunction");
     auto &driver = CUDADriver::get_instance();
     driver.memcpy_host_to_device_async.set((void *)count_copy_to_device);
     driver.memcpy_device_to_host_async.set((void *)count_copy_to_host);
     driver.malloc_async_impl.set((void *)count_allocation);
     driver.mem_free_async_impl.set((void *)count_free);
     driver.stream_synchronize.set((void *)count_wait);
+    driver.module_get_function.set((void *)count_look_up);
     start_program();
   }
 
@@ -119,6 +135,7 @@ class CudaKernelLauncherTest : public ::testing::Test {
     driver.malloc_async_impl.set((void *)allocate);
     driver.mem_free_async_impl.set((void *)free_memory);
     driver.stream_synchronize.set((void *)wait_for_stream);
+    driver.module_get_function.set((void *)look_up);
   }
 
   // A program with two fields of kSize i32 and, for each, a kernel that writes
@@ -192,6 +209,26 @@ class CudaKernelLauncherTest : public ::testing::Test {
     builder.create_global_store(builder.create_global_ptr(field, {zero}), one);
     auto kernel =
         std::make_unique<Kernel>(*prog_, builder.extract_ir(), "write_one");
+    kernel->finalize_params();
+    kernel->finalize_rets();
+    return kernel;
+  }
+
+  // Two loops, so two tasks: they write 1 to every element of the first field
+  // and 2 to every element of the second one.
+  std::unique_ptr<Kernel> make_kernel_with_two_tasks() {
+    IRBuilder builder;
+    for (int i = 0; i < 2; i++) {
+      auto *loop = builder.create_range_for(builder.get_int32(0),
+                                            builder.get_int32(kSize));
+      auto guard = builder.get_loop_guard(loop);
+      auto *index = builder.get_loop_index(loop);
+      builder.create_global_store(
+          builder.create_global_ptr(fields_[i], {index}),
+          builder.get_int32(i + 1));
+    }
+    auto kernel =
+        std::make_unique<Kernel>(*prog_, builder.extract_ir(), "two_tasks");
     kernel->finalize_params();
     kernel->finalize_rets();
     return kernel;
@@ -310,6 +347,38 @@ TEST_F(CudaKernelLauncherTest, ArgumentsAreCopiedAgainAfterAFailedCopy) {
   EXPECT_EQ(read(0, 2), 22);
 }
 
+TEST_F(CudaKernelLauncherTest, TasksAreLookedUpOnce) {
+  write(/*field=*/0, /*index=*/0, /*value=*/30);
+  calls = {};
+  for (int i = 1; i < 10; i++) {
+    write(/*field=*/0, /*index=*/i, /*value=*/30 + i);
+  }
+  EXPECT_EQ(calls.look_ups, 0);
+  for (int i = 0; i < 10; i++) {
+    EXPECT_EQ(read(0, i), 30 + i) << "element " << i;
+  }
+}
+
+TEST_F(CudaKernelLauncherTest, EveryTaskIsLookedUpAgainAfterAFailedLookUp) {
+  auto kernel = make_kernel_with_two_tasks();
+  auto launch_kernel = [&] {
+    auto ctx = kernel->make_launch_context();
+    launch(*kernel, ctx);
+  };
+  calls = {};
+  fail_look_up = 2;
+  EXPECT_ANY_THROW(launch_kernel());
+  EXPECT_EQ(calls.look_ups, 2);
+  launch_kernel();
+  EXPECT_EQ(calls.look_ups, 4);
+  launch_kernel();
+  EXPECT_EQ(calls.look_ups, 4);
+  for (int i = 0; i < kSize; i++) {
+    EXPECT_EQ(read(0, i), 1) << "element " << i;
+    EXPECT_EQ(read(1, i), 2) << "element " << i;
+  }
+}
+
 TEST_F(CudaKernelLauncherTest, NoArgumentsNeedNoBuffer) {
   auto kernel = make_kernel_without_arguments(fields_[0]);
   calls = {};
@@ -394,6 +463,7 @@ TEST_F(CudaKernelLauncherTest, TheSwitchGivesTheGeneralPath) {
   EXPECT_EQ(calls.copies_to_device, 5);
   EXPECT_EQ(calls.allocations, 10);
   EXPECT_EQ(calls.frees, 10);
+  EXPECT_EQ(calls.look_ups, 5);
   EXPECT_EQ(read(0, 1), 61);
 }
 

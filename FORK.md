@@ -7,9 +7,9 @@ Taichi project. Taichi is licensed under the Apache License 2.0 (`LICENSE`, unch
 
 - Branch `main`, built on the upstream tag `v1.7.4` (commit `b4b956fdaa67fd3e198527fd607053ecb9bf4aa2`, the commit the official
   1.7.4 wheel reports). The branch `master` stays upstream's.
-- The fork changes Python files and, from `1.7.4+5` on, the CUDA kernel launcher of the C++ core (change 10). The compiler, the
-  runtime modules and the other backends are the release's, so the compiled kernels are the release's too, and `ti.__version__`
-  stays `(1, 7, 4)`. The fork's own version is `taichi._fork.VERSION`.
+- The fork changes Python files and, from `1.7.4+5` on, the CUDA kernel launcher of the C++ core (changes 10 and 11). The
+  compiler, the runtime modules and the other backends are the release's, so the compiled kernels are the release's too, and
+  `ti.__version__` stays `(1, 7, 4)`. The fork's own version is `taichi._fork.VERSION`.
 
 ## Versions
 
@@ -52,8 +52,8 @@ section 4b).
      for bit.
 2. The switch `TI_LAUNCH_FASTPATH`, read once when `taichi` is imported: unset or `1` turns the fast paths on, `0`
    turns them off (A/B timing within one installation), and any other value stops the import with a `ValueError`.
-   The CUDA launcher (change 10) reads the variable itself, with the same values, at each program's first launch. Set it
-   before Python starts: a change after the import reaches the launcher only.
+   The CUDA launcher (changes 10 and 11) reads the variable itself, with the same values, at each program's first launch.
+   Set it before Python starts: a change after the import reaches the launcher only.
 3. The marker `taichi._fork` (`python/taichi/_fork.py`, imported by `python/taichi/__init__.py`): `NAME`
    (`"lizhuoh9/taichi"`), `VERSION` (`"1.7.4+4"`), `BASE` (`"v1.7.4"`) and `LAUNCH_FASTPATH`. A program that
    needs the fork reads it; stock Taichi has no `taichi._fork`. The underscore keeps Taichi's public namespace as
@@ -237,6 +237,9 @@ section 4b).
       `tests/python/test_launch_fastpath_cuda.py` checks launches that wait behind a long kernel, every primitive type, and
       equal values with other bits (`0.0` and `-0.0`), and compares every parameter kind, return values, gradients,
       assertions and the kernel profiler with the launcher of `TI_LAUNCH_FASTPATH=0`.
+11. For the kernels of change 10, the launcher asks the driver for the function of each task once. Taichi 1.7.4 asks at every
+    launch of a task, after it has made the CUDA context current again, and formats two messages for the trace log
+    whatever the log level. With `log_level=ti.TRACE` the message `CUDA module_get_function ...` now comes once per task.
 
 ## Wheels
 

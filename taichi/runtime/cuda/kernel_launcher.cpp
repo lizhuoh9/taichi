@@ -1,6 +1,6 @@
 // Changed in the fork lizhuoh9/taichi on 2026-12-07 (see FORK.md): a kernel
 // that takes only values and returns nothing keeps its argument buffer on the
-// device between launches.
+// device and the functions of its tasks between launches.
 #include "taichi/runtime/cuda/kernel_launcher.h"
 
 #include <algorithm>
@@ -103,9 +103,20 @@ char *KernelLauncher::update_kept_arg_buffer(Context &launcher_ctx,
   return launcher_ctx.kept_arg_buffer;
 }
 
+// A function keeps its handle as long as its module is loaded, and modules are
+// never unloaded.
+void KernelLauncher::look_up_task_functions(Context &launcher_ctx) {
+  std::vector<void *> functions;
+  for (const auto &task : launcher_ctx.offloaded_tasks) {
+    functions.push_back(launcher_ctx.jit_module->lookup_function(task.name));
+  }
+  launcher_ctx.task_functions = std::move(functions);
+}
+
 void KernelLauncher::launch_with_kept_arg_buffer(Context &launcher_ctx,
                                                  LaunchContextBuilder &ctx) {
-  CUDAContext::get_instance().make_current();
+  auto &cuda_context = CUDAContext::get_instance();
+  cuda_context.make_current();
   auto context = ctx.get_context();
   context.runtime = get_runtime_executor()->get_llvm_runtime();
 
@@ -113,11 +124,19 @@ void KernelLauncher::launch_with_kept_arg_buffer(Context &launcher_ctx,
   if (ctx.arg_buffer_size > 0) {
     context.arg_buffer = update_kept_arg_buffer(launcher_ctx, ctx);
   }
-  for (const auto &task : launcher_ctx.offloaded_tasks) {
-    TI_TRACE("Launching kernel {}<<<{}, {}>>>", task.name, task.grid_dim,
-             task.block_dim);
-    launcher_ctx.jit_module->launch(task.name, task.grid_dim, task.block_dim, 0,
-                                    {&context}, {});
+  const auto &tasks = launcher_ctx.offloaded_tasks;
+  if (launcher_ctx.task_functions.size() != tasks.size()) {
+    look_up_task_functions(launcher_ctx);
+  }
+  // Taichi formats the text of a trace message before it looks at the level.
+  const bool trace = Logger::get_instance().is_level_effective("trace");
+  for (std::size_t i = 0; i < tasks.size(); i++) {
+    const auto &task = tasks[i];
+    TI_TRACE_IF(trace, "Launching kernel {}<<<{}, {}>>>", task.name,
+                task.grid_dim, task.block_dim);
+    cuda_context.launch(launcher_ctx.task_functions[i], task.name, {&context},
+                        {}, task.grid_dim, task.block_dim,
+                        /*dynamic_shared_mem_bytes=*/0);
   }
 }
 
