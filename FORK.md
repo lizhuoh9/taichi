@@ -55,7 +55,7 @@ section 4b).
    The CUDA launcher (changes 10 and 11) reads the variable itself, with the same values, at each program's first launch.
    Set it before Python starts: a change after the import reaches the launcher only.
 3. The marker `taichi._fork` (`python/taichi/_fork.py`, imported by `python/taichi/__init__.py`): `NAME`
-   (`"lizhuoh9/taichi"`), `VERSION` (`"1.7.4+4"`), `BASE` (`"v1.7.4"`) and `LAUNCH_FASTPATH`. A program that
+   (`"lizhuoh9/taichi"`), `VERSION` (`"1.7.4+5"`), `BASE` (`"v1.7.4"`) and `LAUNCH_FASTPATH`. A program that
    needs the fork reads it; stock Taichi has no `taichi._fork`. The underscore keeps Taichi's public namespace as
    released.
 4. Tests: `tests/python/test_launch_fastpath.py` compares every argument kind, value, return value and error with the
@@ -243,28 +243,39 @@ section 4b).
 
 ## Wheels
 
-The fork changes Python files only, so its wheel is the official wheel of its base release, repacked:
+The wheel is the official wheel of the base release, with the fork's changed Python files and the two C++ libraries of a
+build of the fork's commit put in. In a checkout of that commit with its submodules:
 
 ```bash
+python setup.py bdist_wheel -p manylinux_2_27_x86_64      # dist/taichi-1.7.4-...whl, in the environment described below
 pip download taichi==1.7.4 --no-deps --only-binary=:all: --platform manylinux_2_27_x86_64 \
     --python-version 3.10 --implementation cp --abi cp310 -d stock/
+mkdir base fork
 git archive v1.7.4 python/taichi | tar -x -C base/
-git archive main python/taichi | tar -x -C fork/
+git archive HEAD python/taichi | tar -x -C fork/
 python misc/fork_repack_wheel.py stock/taichi-1.7.4-cp310-cp310-manylinux_2_27_x86_64.whl base fork out \
-    --sha256 42ffa0ba20b19e8695894cc4796ebefaed11cc10a1ac3704bd48a9ddfd54436e
+    --sha256 42ffa0ba20b19e8695894cc4796ebefaed11cc10a1ac3704bd48a9ddfd54436e \
+    --built-wheel dist/taichi-1.7.4-cp310-cp310-manylinux_2_27_x86_64.whl --commit "$(git rev-parse HEAD)"
 ```
 
-The script puts the fork's changed Python files into the official wheel, sets the version to `taichi._fork.VERSION`
-in `METADATA` and in the dist-info name, and regenerates `RECORD` with `wheel unpack` / `wheel pack`. It refuses any
-difference between the two wheels other than the changed Python files, `METADATA`'s version line and `RECORD`, so
-the C++ binaries stay byte-identical; `repack_files.txt` lists the sha256 of every file in both wheels. Every entry
-of the new wheel carries the official wheel's newest entry time, so the same inputs give the same wheel byte for
+The script puts the fork's changed Python files and the libraries `taichi/_lib/core/taichi_python.*.so` and
+`taichi/_lib/c_api/lib/libtaichi_c_api.so` of the build into the official wheel, sets the version to `taichi._fork.VERSION`
+in `METADATA` and in the dist-info name, and regenerates `RECORD` with `wheel unpack` / `wheel pack`. It refuses a build
+that differs from the official wheel in any other file of the package (the runtime's bitcode modules, for example), and any
+other difference between the official and the new wheel; `repack_files.txt` lists the sha256 of every file in both wheels.
+Every entry of the new wheel carries the official wheel's newest entry time, so the same inputs give the same wheel byte for
 byte. The sha256 above is PyPI's for the official CPython 3.10 Linux wheel of 1.7.4.
 
-Releases of the fork attach the wheel for Linux x86-64 and CPython 3.10, the only combination tested. The script can make the
-wheels of the other official platforms and Python versions; they are untested, and the descriptors of change 7 lean on CPython's
-behaviour.
+The build environment gives the official binaries: a build of the unmodified tag `v1.7.4` has the official wheel's two
+libraries and its bitcode modules, byte for byte, so the fork's libraries differ from the official ones by the fork's sources
+alone. It follows the release workflow (`.github/workflows/release.yml`, `.github/workflows/scripts/ti_build`): Ubuntu 22.04
+with the packages of 2025-07-26 (snapshot.ubuntu.com: GCC 11.4.0, glibc 2.35), clang 14.0.6, mold 2.40.2, Taichi's prebuilt
+LLVM 15.0.4, CPython 3.10.18, pybind11 3.0.0, CMake 3.31.6, scikit-build 0.18.1 and ninja 1.11.1.4; OpenGL, Vulkan and the
+tests switched on; and the sources in `/home/dev/taichi`, because the libraries hold the paths of source files.
 
-Install it with `pip install taichi-1.7.4+4-cp310-cp310-manylinux_2_27_x86_64.whl`, into the environment first. A later
+Releases of the fork attach the wheel for Linux x86-64 and CPython 3.10, the only combination that is built and tested. The
+descriptors of change 7 lean on CPython's behaviour.
+
+Install it with `pip install taichi-1.7.4+5-cp310-cp310-manylinux_2_27_x86_64.whl`, into the environment first. A later
 `pip install taichi` or `pip install -r` with `taichi==1.7.4` keeps it (a local label satisfies that pin). What replaces it is an
 explicit request for the official wheel, such as `pip install --force-reinstall taichi==1.7.4`; afterwards `taichi._fork` is gone.
